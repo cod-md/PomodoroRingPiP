@@ -1,0 +1,84 @@
+name: Build PomodoroRingPiP (.ipa)
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build arm64 .ipa (Linux Theos — fast, no macOS needed)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Install Linux Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential fakeroot rsync curl perl git libxml2 libtinfo5 zip xz-utils zstd
+
+      - name: Install Theos, Linux iOS Toolchain & iOS 16.5 SDK
+        run: |
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          mkdir -p "$HOME/theos/toolchain" "$HOME/theos/sdks"
+          curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz" \
+            | tar -xJf - -C "$HOME/theos/toolchain"
+          curl -fsSL "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz" \
+            | tar -xJf - -C "$HOME/theos/sdks"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+
+      - name: Build arm64 App & Package .ipa
+        run: |
+          make FINALPACKAGE=1 TARGET=iphone:clang:16.5:15.0 ARCHS=arm64
+          APP_DIR=".theos/obj/PomodoroRingPiP.app"
+          test -d "$APP_DIR"
+          rm -rf Payload dist
+          mkdir -p Payload dist
+          cp -r "$APP_DIR" Payload/PomodoroRingPiP.app
+          TAG="${GITHUB_REF_NAME:-dev}"
+          IPA_NAME="PomodoroRingPiP-${TAG}.ipa"
+          zip -qr "dist/${IPA_NAME}" Payload
+          echo "IPA_NAME=${IPA_NAME}" >> "$GITHUB_ENV"
+          ls -lh "dist/${IPA_NAME}"
+
+      - name: Upload .ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PomodoroRingPiP-ipa
+          path: dist/*.ipa
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          IPA_FILE="dist/${IPA_NAME}"
+          SHA=$(sha256sum "$IPA_FILE" | awk '{print $1}')
+          cat <<EOF > release-notes.md
+          ## PomodoroRingPiP ${GITHUB_REF_NAME}
+
+          Standalone **Picture-in-Picture (PiP)** segmented Pomodoro timer app (\`arm64\` \`.ipa\`) for **iPadOS / iOS 15.0–17.2+** — built cleanly on Linux with **zero SpringBoard crash risk**!
+
+          ### Install
+          - Install \`${IPA_NAME}\` via **TrollStore**, **AppSync Unified (Dopamine)**, **SideStore**, **AltStore**, or **Sideloadly**.
+          - Open **PomodoroRing**, customize your parts/colors/times, tap **Start**, then tap **Float in PiP**.
+
+          ### Checksum
+          - **File:** \`${IPA_NAME}\`
+          - **SHA-256:** \`${SHA}\`
+          EOF
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" "$IPA_FILE" --clobber
+            gh release edit "${GITHUB_REF_NAME}" --title "PomodoroRingPiP ${GITHUB_REF_NAME}" --notes-file release-notes.md
+          else
+            gh release create "${GITHUB_REF_NAME}" "$IPA_FILE" \
+              --title "PomodoroRingPiP ${GITHUB_REF_NAME}" \
+              --notes-file release-notes.md
+          fi

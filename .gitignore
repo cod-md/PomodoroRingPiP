@@ -1,0 +1,7 @@
+.theos/
+packages/
+obj/
+Payload/
+*.ipa
+*.deb
+.DS_Store
